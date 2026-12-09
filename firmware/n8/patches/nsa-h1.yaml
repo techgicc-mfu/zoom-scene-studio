@@ -1,0 +1,14 @@
+name: nsa-h1
+description: 'Chained onto MIDISTOMP V2.0: suppresses redundant PC reload when CUR_PATCH==effective
+  PC, and suppresses AUTO SAVE when SCENE.ZDL P1 != A'
+builds:
+- ms70cdr-2.10
+write:
+- model: ms70cdr-2.10
+  addr: 3221932996
+  expect: 127e4f10
+  data: 12c8dd10
+section:
+- model: ms70cdr-2.10
+  addr: 3222387200
+  data: 2aacdf02ea04e002e4229400e4421400a8ca0001680001010020000000000000f840840010040080100400d0008000002800000262030c0000800000000000002ad8a302ea06e002620314000080000000000000000000000000000000000000

@@ -114,7 +114,7 @@ export const ExpressionBar: React.FC = () => {
         </div>
         <div className="foot-legend">
           Chocolate Plus Foot Guide: <strong>Tap A–D</strong> = Scenes A–D ·{' '}
-          <strong>Hold A / B</strong> = Prev / Next Gig Rig (01–12) ·{' '}
+          <strong>Hold A / B</strong> = Prev / Next Gig Rig (01–50) ·{' '}
           <strong>Hold C</strong> = Silent Tuner · <strong>Hold D</strong> = Tap Tempo
         </div>
       </div>

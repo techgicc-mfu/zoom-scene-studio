@@ -1,0 +1,46 @@
+diff --git a/asm/looper/block.S b/asm/looper/block.S
+index 861677a..bc4515d 100644
+--- a/asm/looper/block.S
++++ b/asm/looper/block.S
+@@ -1,13 +1,13 @@
+ ; Looper services block (services.inc), loaded at boot at 0xC00F3000 (RAM test
+ ; region 1, inside the 64 KB kept for MOD code). The big buffer: free RAM
+-; regions 3, 2 and 1 (region 1 from 0xC0118C00, above the 96 KB kept for MOD code, record 50 at 0xC0116000
++; regions 3, 2 and 1 (region 1 from 0xC0126200 (0xC0118C00-0xC01261FF: record-50 growth, scene engine, badge, scene SysEx, compaction buffer), above the 96 KB kept for MOD code, record 50 at 0xC0116000
+ ; and the 48 KB of the MASTER screen).
+         .text
+         .word   0x5A4C5301                  ; S_MAGIC
+         .word   3                           ; S_NREG
+         .word   0xC0636980, 0x00199680      ; region 3: 1,677,952 bytes
+         .word   0xC0198000, 0x00068000      ; region 2: 425,984 bytes
+-        .word   0xC0118C00, 0x0007F400      ; region 1: 521,216 bytes
++        .word   0xC0126200, 0x00071E00      ; region 1: 470,528 bytes (0xC0118C00-0xC01261FF lent: scene engine, badge, record-50 growth and its compaction buffer)
+         .word   0, 0                        ; S_CLAIM, S_HB
+         .word   -1                          ; S_SLOT
+         .word   0, 0, 0, 0, 0, 0            ; S_PRESS, S_MINE, S_LEDON, S_LEDOFF, S_LEDMASK, S_LEVEL
+diff --git a/patches/looper.yaml b/patches/looper.yaml
+index 716dad4..caab8ec 100644
+--- a/patches/looper.yaml
++++ b/patches/looper.yaml
+@@ -94,7 +94,7 @@ section:
+     addr: 0xC00F3000
+     source: asm/looper/block.S
+     data: >-
+-      01534c5a03000000806963c080961900008019c000800600008c11c000f40700
++      01534c5a03000000806963c080961900008019c000800600006212c0001e0700
+       0000000000000000ffffffff0000000000000000000000000000000000000000
+       0000000020202020202020200000000000000000000000000000000000000000
+       00000000000000000000000000000000000000000000000000000000ff534c5a
+diff --git a/tests/test_looper_patch.py b/tests/test_looper_patch.py
+index d399fba..ec75aa5 100644
+--- a/tests/test_looper_patch.py
++++ b/tests/test_looper_patch.py
+@@ -69,7 +69,7 @@ def test_block_layout():
+     regions = [(word(8 + 8 * k), word(12 + 8 * k)) for k in range(3)]
+     assert regions == [(0xC0636980, 0xC07D0000 - 0xC0636980),   # RAM test region 3
+                        (0xC0198000, 0xC0200000 - 0xC0198000),   # region 2
+-                       (0xC0118C00, 0xC0198000 - 0xC0118C00)]   # region 1 above MOD code, MASTER and record 50
++                       (0xC0126200, 0xC0198000 - 0xC0126200)]   # region 1 above MOD code, MASTER, record 50, the scene engine, its badge and the record-50 growth (about 55 KB)
+     assert word(40) == 0xFFFFFFFF  # no slot claimed
+     hooks_end = HOOKS["addr"] + len(bytes.fromhex("".join(HOOKS["data"].split())))
+     assert hooks_end <= BLOCK["addr"]

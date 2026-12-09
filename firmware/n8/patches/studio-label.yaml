@@ -1,0 +1,8 @@
+# The VERSION screen's first row reads STUDIO (was MIDISTOMP) - the build's version stamp follows it. Apply after diag.yaml.
+name: studio-label
+description: VERSION screen row label MIDISTOMP -> STUDIO
+builds: [ms70cdr-2.10]
+replace:
+  - find: "MIDISTOMP\0COMMIT\0"
+    with: "STUDIO\0\0\0\0COMMIT\0"
+    count: 1

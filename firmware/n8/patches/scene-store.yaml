@@ -1,0 +1,25 @@
+# Native scene storage: record 50 (the globals: mixer settings and Perform data, 11,228 B in RAM at R50 0xC0116000)
+# grows to 21,292 B (0x532C). The extra 10,064 B at 0xC0118BDC-0xC011B32B are the scene table (asm/scene/scn.c: header, 50 expression
+# metas, 50 x 3 scenes of 64 B). Because R50 is contiguous with the table, mixer.S's own save of record 50 and the load/save
+# hooks need no change; only the size entry and the compaction buffer change.
+#   * record size table entry 50 (0xC00EA9A8): 11,228 -> 21,292
+#   * compaction buffer pointer (mvk/mvkh A10 at 0xC00B48C0 / 0xC00B48C8): R50_COPY 0xC0106DC0 -> 0xC011EC00 (0x532C B, lent from the
+#     looper's region 1, which now starts at 0xC0126200)
+# A record already in flash is shorter (11,228 B, or 18,844 B from the N1 build): its first load reads whatever follows it into the
+# table area, so the table starts with a magic word that scn.c checks before using it. Apply after mixer-m2.yaml (it replaces its values).
+name: scene-store
+description: Record 50 grows by a 10 KB scene table (size entry and compaction buffer)
+builds: [ms70cdr-2.10]
+write:
+  - model: ms70cdr-2.10
+    addr: 0xC00EA9A8
+    expect: "dc2b0000"
+    data: "2c530000"
+  - model: ms70cdr-2.10
+    addr: 0xC00B48C0
+    expect: "28e03605"
+    data: "28007605"
+  - model: ms70cdr-2.10
+    addr: 0xC00B48C8
+    expect: "68086005"
+    data: "e8086005"

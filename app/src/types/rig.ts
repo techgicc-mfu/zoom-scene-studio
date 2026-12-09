@@ -56,7 +56,7 @@ export interface ExpressionConfig {
 }
 
 export interface GigRig {
-  index: number; // 0..11 (Patches 01..12)
+  index: number; // 0..49 (Patches 01..50)
   name: string;
   tempo: number;
   sceneNames: Record<SceneId, string>;
@@ -72,3 +72,8 @@ export interface SyncProgress {
   total: number;
   message: string;
 }
+
+/** Number of Gig Rigs: one per pedal patch (scene A is the patch, scenes B-D live in the pedal's native scene table). */
+export const RIG_COUNT = 50;
+/** Rigs 1..12 are what the Chocolate Plus program-change banks address; Prev/Next Rig buttons walk all of them. */
+export const LEGACY_RIG_COUNT = 12;

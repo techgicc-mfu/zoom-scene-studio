@@ -3,7 +3,8 @@ import { getEffectDefinition } from '../data/effectCatalog';
 import { webMidiService } from '../midi/webMidiService';
 import { DeviceFileEntry } from '../midi/zoomFiles';
 import { parseZdl, ZdlInfo } from '../midi/zdlParser';
-import { decompile48PatchesToRigs, isSceneSlotFxid, unpackRawPatch128 } from '../midi/zoomProtocol';
+import { isSceneSlotFxid, unpackRawPatch128 } from '../midi/zoomProtocol';
+import { rigFromPedal } from '../midi/sceneTable';
 import { useLibraryStore } from '../store/libraryStore';
 import { useRigStore } from '../store/rigStore';
 import { SyncProgress } from '../types/rig';
@@ -17,9 +18,7 @@ interface Props {
 
 /** What a patch slot is used for by Scene Studio. */
 export function patchRole(idx: number): string {
-  if (idx < 12) return `Rig ${String(idx + 1).padStart(2, '0')} · Scene A`;
-  if (idx < 48) return `Rig ${String(Math.floor((idx - 12) / 3) + 1).padStart(2, '0')} · Scene ${['B', 'C', 'D'][(idx - 12) % 3]}`;
-  return 'Not used by scenes';
+  return `Rig ${String(idx + 1).padStart(2, '0')} · Scene A (scenes B–D are in the pedal's scene table)`;
 }
 
 function download(name: string, content: string | Uint8Array, type = 'text/plain') {
@@ -75,7 +74,7 @@ export const DeviceLibrary: React.FC<Props> = ({ isOpen, zoomConnected, onClose,
 
   const handleWrite = async () => {
     if (!working) return;
-    if (sel < 48 && !window.confirm(`Patch ${sel + 1} is a scene record (${patchRole(sel)}). Writing it changes that scene on the pedal, and the next Sync All will overwrite it again unless you also load it into the rigs. Write anyway?`)) return;
+    if (!window.confirm(`Patch ${sel + 1} is ${patchRole(sel)}. Writing it changes scene A of that rig on the pedal, and the next Sync All will overwrite it again unless you also load it into the rigs. Write anyway?`)) return;
     setBusy(true);
     const res = await webMidiService.writeLibraryPatch(sel, working[sel], setProgress);
     setBusy(false);
@@ -85,10 +84,11 @@ export const DeviceLibrary: React.FC<Props> = ({ isOpen, zoomConnected, onClose,
   };
 
   const handleLoadIntoRigs = () => {
-    if (!working || working.length < 48) return;
+    if (!working || working.length < 50) return;
     try {
-      loadRigsFromPedal(decompile48PatchesToRigs(working.slice(0, 48)));
-      onStatus('Loaded the 12 rigs (48 scene records) from the Device Library into the editor.');
+      // Scenes B-D are not part of a patch dump; use "Read from pedal" in the top bar to bring those in too.
+      loadRigsFromPedal(working.slice(0, 50).map((raw, i) => rigFromPedal(i, raw, { blobs: null, meta: null })));
+      onStatus('Loaded scene A of all 50 patches from the Device Library into the editor (scenes B–D copy scene A; use Read from pedal to get the real ones).');
     } catch (e) {
       onStatus(`Could not load the library into the rig editor: ${(e as Error).message}`);
     }

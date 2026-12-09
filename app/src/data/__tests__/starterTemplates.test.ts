@@ -1,5 +1,6 @@
+import { compileScenePatchesA, compileSceneTable } from '../../midi/sceneTable';
 import { describe, expect, it } from 'vitest';
-import { STARTER_TEMPLATES, createDefault12Rigs } from '../starterTemplates';
+import { STARTER_TEMPLATES, createDefaultRigs } from '../starterTemplates';
 import { getEffectDefinition } from '../effectCatalog';
 import { compileRigsTo48Patches } from '../../midi/zoomProtocol';
 
@@ -30,17 +31,20 @@ describe('starter genre templates', () => {
     }
   });
 
-  it('keeps the default 12 rigs built from the original four templates', () => {
-    const rigs = createDefault12Rigs();
+  it('keeps the default 50 rigs built from the original four templates', () => {
+    const rigs = createDefaultRigs();
+    expect(rigs).toHaveLength(50);
     expect(rigs[0].name).toBe('Classic Rock Plexi');
     expect(rigs[3].name).toBe('Sunday Worship');
-    expect(compileRigsTo48Patches(rigs)).toHaveLength(48);
+    expect(compileScenePatchesA(rigs)).toHaveLength(50);
   });
 
   it('every new template compiles into valid patches', () => {
     for (const t of STARTER_TEMPLATES) {
       const rigs = Array.from({ length: 12 }, (_, i) => t.createRig(i));
       expect(compileRigsTo48Patches(rigs)).toHaveLength(48);
+      expect(compileScenePatchesA(rigs)).toHaveLength(12);
+      expect(compileSceneTable(rigs).blobs).toHaveLength(12);
     }
   });
 });

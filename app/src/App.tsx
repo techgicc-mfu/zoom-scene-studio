@@ -71,10 +71,21 @@ export const App: React.FC = () => {
     setStatusMessage(res.userMessage);
   };
 
-  const handleSyncAll = async () => {
+  const handleSyncAll = async (full = false) => {
+    const st = useRigStore.getState();
+    // Only the rigs that changed since the last sync are sent, unless a full sync is asked for or nothing is known.
+    const only = full ? null : st.changedRigIndices();
+    const skipChocolate = !full && only !== null && st.chocolateProgrammed;
     const res = await webMidiService.syncAllToHardware(rigs, (prog) => {
       setSyncProgress(prog);
-    });
+    }, 80, { only, skipChocolate });
+    if (res.ok) {
+      st.markSynced(res.sent);
+      if (chocolateConnected && !skipChocolate) st.markChocolateProgrammed();
+    } else {
+      // Unsure what the pedal now holds: the next sync sends everything.
+      st.clearSynced();
+    }
     setStatusMessage(res.userMessage);
   };
 
@@ -82,6 +93,7 @@ export const App: React.FC = () => {
     const res = await webMidiService.configureChocolateOnly((prog) => {
       setSyncProgress(prog);
     });
+    if (res.ok) useRigStore.getState().markChocolateProgrammed();
     setStatusMessage(res.userMessage);
   };
 
@@ -95,7 +107,8 @@ export const App: React.FC = () => {
         onScanUsb={handleScanUsb}
         onReadFromPedal={handleReadFromPedal}
         onOpenSetupGuide={() => setGuideOpen(true)}
-        onSyncAll={handleSyncAll}
+        onSyncAll={() => handleSyncAll(false)}
+        onSyncAllFull={() => handleSyncAll(true)}
         onProgramChocolate={handleProgramChocolate}
         onOpenFootswitchTest={() => setFootTestOpen(true)}
         onOpenLibrary={() => setLibraryOpen(true)}

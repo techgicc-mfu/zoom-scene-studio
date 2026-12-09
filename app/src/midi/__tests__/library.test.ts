@@ -1,3 +1,4 @@
+import { makeSceneTableEmulator } from './fakeSceneTable';
 import { describe, it, expect } from 'vitest';
 import { WebMidiService } from '../webMidiService';
 import { STARTER_TEMPLATES } from '../../data/starterTemplates';
@@ -163,14 +164,20 @@ describe('patch read retry', () => {
     const zoomIn: any = { name: 'ZOOM MS Series', onmidimessage: null };
     let slot = 0;
     let dropped = false;
+    const table = makeSceneTableEmulator();
     const zoomOut: any = {
       name: 'ZOOM MS Series',
       send: (b: any) => {
         const a = Array.from(b as number[]);
+        const scn = table.handle(new Uint8Array(a));
+        if (scn) {
+          setTimeout(() => zoomIn.onmidimessage?.({ data: scn }), 0);
+          return;
+        }
         if (a[0] === 0xc0) slot = a[1];
         if (a[0] === 0xf0 && a[4] === 0x29) {
           if (slot === 23 && !dropped) {
-            dropped = true; // first request for Rig 04 Scene D gets no answer
+            dropped = true; // first request for Rig 24 gets no answer
             return;
           }
           const dump = buildPatchWriteSysex(0x61, slot, setRawPatchName(sample(), `S${slot}`));
@@ -183,7 +190,7 @@ describe('patch read retry', () => {
     const res = await svc.readAllFromHardware(() => {}, 1, 60);
     expect(dropped).toBe(true);
     expect(res.ok).toBe(true);
-    expect(res.rigs).toHaveLength(12);
+    expect(res.rigs).toHaveLength(50);
   }, 60000);
 });
 

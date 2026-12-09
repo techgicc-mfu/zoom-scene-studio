@@ -1,6 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { webMidiService } from '../midi/webMidiService';
-import { useRigStore } from '../store/rigStore';
+import { diffRigs, useRigStore } from '../store/rigStore';
 import { SyncProgress } from '../types/rig';
 
 interface TopSyncBarProps {
@@ -12,6 +12,8 @@ interface TopSyncBarProps {
   onReadFromPedal: () => void;
   onOpenSetupGuide: () => void;
   onSyncAll: () => void;
+  /** Resends every rig, ignoring what was synced before. */
+  onSyncAllFull?: () => void;
   onProgramChocolate: () => void;
   onOpenFootswitchTest: () => void;
   onOpenLibrary?: () => void;
@@ -27,6 +29,7 @@ export const TopSyncBar: React.FC<TopSyncBarProps> = ({
   onReadFromPedal,
   onOpenSetupGuide,
   onSyncAll,
+  onSyncAllFull,
   onProgramChocolate,
   onOpenFootswitchTest,
   onOpenLibrary,
@@ -50,15 +53,19 @@ export const TopSyncBar: React.FC<TopSyncBarProps> = ({
 
   const handleSaveBackup = () => {
     downloadJson('MS50G-SceneStudio-Rigs.json');
-    onStatusToast('Saved your 12 Gig Rigs to MS50G-SceneStudio-Rigs.json');
+    onStatusToast('Saved your 50 Gig Rigs to MS50G-SceneStudio-Rigs.json');
   };
 
-  const handleSyncClick = () => {
+  const handleSyncClick = (full = false) => {
     if (autoBackupBeforeSync) {
       downloadJson('MS50G-SceneStudio-PreSync-Backup.json');
     }
-    onSyncAll();
+    if (full && onSyncAllFull) onSyncAllFull();
+    else onSyncAll();
   };
+  const rigsNow = useRigStore((s) => s.rigs);
+  const syncedRigs = useRigStore((s) => s.syncedRigs);
+  const changed = useMemo(() => diffRigs(rigsNow, syncedRigs), [rigsNow, syncedRigs]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -66,7 +73,7 @@ export const TopSyncBar: React.FC<TopSyncBarProps> = ({
     const text = await file.text();
     const res = importRigPackJson(text);
     if (res.ok) {
-      onStatusToast(`Loaded 12 Gig Rigs from ${file.name}`);
+      onStatusToast(`Loaded Gig Rigs from ${file.name}`);
       webMidiService.sendScenePreview('A');
     } else {
       onStatusToast(res.error ?? 'Could not load Rig Pack file.');
@@ -98,7 +105,7 @@ export const TopSyncBar: React.FC<TopSyncBarProps> = ({
           className="top-secondary-btn"
           disabled={isSyncing}
           onClick={onReadFromPedal}
-          title="Import all 12 Gig Rigs & custom pedals currently stored on your MS-50G"
+          title="Import all 50 Gig Rigs & custom pedals currently stored on your MS-50G"
         >
           Read from MS-50G
         </button>
@@ -157,10 +164,16 @@ export const TopSyncBar: React.FC<TopSyncBarProps> = ({
           type="button"
           className="sync-all-btn"
           disabled={isSyncing}
-          onClick={handleSyncClick}
+          onClick={() => handleSyncClick(false)}
+          title={changed === null ? 'First sync from this browser: every rig is sent' : changed.length === 0 ? 'Everything is already on the pedal' : `Sends the ${changed.length} rig(s) that changed`}
         >
-          {isSyncing ? 'SYNCING...' : 'SYNC ALL TO PEDALS'}
+          {isSyncing ? 'SYNCING...' : changed === null || changed.length === 0 ? 'SYNC ALL TO PEDALS' : `SYNC ALL TO PEDALS (${changed.length} changed)`}
         </button>
+        {onSyncAllFull && (
+          <button type="button" className="top-secondary-btn" disabled={isSyncing} onClick={() => handleSyncClick(true)} title="Resend all 50 rigs, ignoring what was synced before">
+            Full sync
+          </button>
+        )}
       </div>
 
       {(statusMessage || syncProgress) && (

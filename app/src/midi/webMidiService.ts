@@ -2,6 +2,25 @@ import { buildZip, decodeChunkReply, DeviceFileEntry, interleaveName, parseFileL
 import { getEffectDefinition } from '../data/effectCatalog';
 import { GigRig, SceneId, SyncProgress } from '../types/rig';
 import {
+  ScnReply,
+  SCN_CLEAR,
+  SCN_NO_SAVE,
+  SCN_SAVE_ONLY,
+  compareRigsToPedal,
+  compileScenePatchesA,
+  compileSceneTable,
+  parseHello,
+  parseScnReply,
+  rigFromPedal,
+  scnFinish,
+  scnGet,
+  scnGetMeta,
+  scnHello,
+  scnMeta,
+  scnPut,
+  unpack7,
+} from './sceneTable';
+import {
   buildChocolateDiscoverySysex,
   buildChocolateLiveConfigPackets,
   decodeChocolateWriteAddr,
@@ -12,8 +31,6 @@ import {
   buildPatchRequestSysex,
   buildPatchStoreSysex,
   buildPatchWriteSysex,
-  compileRigsTo48Patches,
-  decompile48PatchesToRigs,
   decodePatchReadSysex,
   MIDI_PATCH_BYTES,
   unpackRawPatch128,
@@ -77,6 +94,22 @@ function isZoomName(label: string): boolean {
   );
 }
 
+/** Whole-patch key: two different rigs can share a (10-character) name, but not their effect data. */
+function patchKey(r: Uint8Array | undefined): string {
+  return r ? Array.from(r).join(',') : '';
+}
+
+/** Longest run of identical patches answered one after another (a stuck pedal), and one patch of that run. */
+function longestSameRun(raws: (Uint8Array | undefined)[]): { count: number; raw: Uint8Array | undefined } {
+  let best = { count: 0, raw: undefined as Uint8Array | undefined };
+  let run = 0;
+  for (let i = 0; i < raws.length; i++) {
+    run = i > 0 && patchKey(raws[i]) === patchKey(raws[i - 1]) ? run + 1 : 1;
+    if (run > best.count) best = { count: run, raw: raws[i] };
+  }
+  return best;
+}
+
 export class WebMidiService {
   private zoomOut: MidiPortLike | null = null;
   private zoomIn: MidiInputLike | null = null;
@@ -89,6 +122,8 @@ export class WebMidiService {
   private pendingZoomDumpResolve: ((data: Uint8Array) => void) | null = null;
   private pendingZoomAckResolve: (() => void) | null = null;
   private pendingZoomIdentityResolve: (() => void) | null = null;
+  private pendingScn: { nonce: number; resolve: (r: ScnReply) => void } | null = null;
+  private scnNonce = 0;
   /** Incremented on every Chocolate Plus `F0 00 32 01` config ACK. */
   private chocoAckCount: number = 0;
   private chocoRxCount: number = 0;
@@ -392,6 +427,16 @@ export class WebMidiService {
       .join(' ');
     this.lastZoomRxSummary = `len=${data.length} [${head}]`;
 
+    // Native scene table reply (firmware N2+): F0 7D 'S' 'C' 'N' cmd nonce ... F7
+    if (data.length >= 8 && data[0] === 0xf0 && data[1] === 0x7d && data[2] === 0x53) {
+      const reply = parseScnReply(data);
+      if (reply && this.pendingScn && this.pendingScn.nonce === reply.nonce) {
+        const resolve = this.pendingScn.resolve;
+        this.pendingScn = null;
+        resolve(reply);
+      }
+      return;
+    }
     // Universal Identity Reply: F0 7E 00 06 02 52 <modelId> ...
     if (data.length >= 7 && data[0] === 0xf0 && data[1] === 0x7e && data[5] === 0x52) {
       if (data[6] === 0x58 || data[6] === 0x61) {
@@ -466,7 +511,7 @@ export class WebMidiService {
   /** Sends live MIDISTOMP PC/CC preview when changing rigs, scenes, solo trim, or pedal knobs. */
   public sendRigSelectPreview(rigIndex: number): void {
     if (!this.zoomOut) return;
-    const pc = Math.max(0, Math.min(11, Math.trunc(rigIndex)));
+    const pc = Math.max(0, Math.min(49, Math.trunc(rigIndex)));
     try {
       this.zoomOut.send([0xc0, pc]);
     } catch {
@@ -560,9 +605,7 @@ export class WebMidiService {
   }
 
   private patchLabel(idx: number): string {
-    return idx < 12
-      ? `Gig Rig ${String(idx + 1).padStart(2, '0')}`
-      : `Rig ${String(Math.floor((idx - 12) / 3) + 1).padStart(2, '0')} Scene ${['B', 'C', 'D'][(idx - 12) % 3]}`;
+    return `Gig Rig ${String(idx + 1).padStart(2, '0')}`;
   }
 
   /** Reads the 48 managed raw patches (PC + `0x29` dump). Leaves editor mode and returns to Rig 01. */
@@ -687,11 +730,9 @@ export class WebMidiService {
       return { ok: false, userMessage: msg };
     }
     // Many identical names mean the pedal answered with the same patch every time instead of switching patches.
-    const names = res.raw48.map((r) => (r ? unpackRawPatch128(r).name : ''));
-    const counts = new Map<string, number>();
-    for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
-    const [topName, topCount] = [...counts.entries()].sort((x, y) => y[1] - x[1])[0] ?? ['', 0];
-    if (topCount >= 10) {
+    const { count: topCount, raw: topRaw } = longestSameRun(res.raw48);
+    const topName = topRaw ? unpackRawPatch128(topRaw).name : '';
+    if (topCount >= 15) {
       const msg = `The MS-50G answered ${topCount} of 50 requests with the same patch ("${topName}") instead of switching patches, so this library is not trustworthy. Power-cycle the pedal, click Scan USB and read again.`;
       onProgress({ phase: 'error', current: 50, total: 50, message: msg });
       return { ok: false, userMessage: msg };
@@ -1031,12 +1072,13 @@ export class WebMidiService {
     const res = await this.readRaw48(onProgress, delayMs, slowRead ? Math.max(timeoutMs, Math.round(1500 * this.pacing)) : timeoutMs, 'Reading', {
       settleMs: slowRead ? 250 : 0,
       leaveEditorForPc: slowRead,
+      indices: Array.from({ length: 50 }, (_, i) => i),
     });
     if (!res.ok) {
       onProgress({
         phase: 'error',
         current: 0,
-        total: 48,
+        total: 50,
         message: `Failed reading ${res.label} from MS-50G (${res.error}).`,
       });
       return {
@@ -1048,28 +1090,38 @@ export class WebMidiService {
     // Never turn a stuck read into rigs: if the pedal answered many requests with the same patch it did not switch
     // patches, and loading that into the editor would overwrite every rig with copies of one patch.
     {
-      const nm = res.raw48.map((r) => (r ? unpackRawPatch128(r).name : ''));
-      const cnt = new Map<string, number>();
-      for (const n of nm) cnt.set(n, (cnt.get(n) ?? 0) + 1);
-      const [topName, topCount] = [...cnt.entries()].sort((x, y) => y[1] - x[1])[0] ?? ['', 0];
-      if (topCount >= 10) {
-        const msg = `The MS-50G answered ${topCount} of 48 requests with the same patch ("${topName}") instead of switching patches, so nothing was loaded and your rigs are unchanged. Power-cycle the pedal, click Scan USB and try again.`;
-        onProgress({ phase: 'error', current: 48, total: 48, message: msg });
+      const { count: topCount, raw: topRaw } = longestSameRun(res.raw48);
+      const topName = topRaw ? unpackRawPatch128(topRaw).name : '';
+      if (topCount >= 15) {
+        const msg = `The MS-50G answered ${topCount} of 50 requests with the same patch ("${topName}") instead of switching patches, so nothing was loaded and your rigs are unchanged. Power-cycle the pedal, click Scan USB and try again.`;
+        onProgress({ phase: 'error', current: 50, total: 50, message: msg });
         return { ok: false, userMessage: msg };
       }
     }
 
-    const rigs = decompile48PatchesToRigs(res.raw48);
+    let entries: { blobs: (Uint8Array | null)[] | null; meta: Uint8Array | null }[] = res.raw48.map(() => ({ blobs: null, meta: null }));
+    let note = '';
+    if (this.zoomIn) {
+      const tbl = await this.readSceneTable(50, onProgress, delayMs);
+      if (tbl.ok) entries = tbl.entries;
+      else {
+        onProgress({ phase: 'error', current: 50, total: 50, message: tbl.error });
+        return { ok: false, userMessage: `${tbl.error} Nothing was loaded.` };
+      }
+      const missing = entries.filter((e) => !e.blobs).length;
+      if (missing > 0) note = ` ${missing} rig(s) have no saved scenes B–D yet and show scene A in all four scenes.`;
+    }
+    const rigs = res.raw48.map((raw, i) => rigFromPedal(i, raw, entries[i]));
     onProgress({
       phase: 'done',
-      current: 48,
-      total: 48,
-      message: 'Loaded all 12 Gig Rigs (48 patches) from your Zoom MS-50G!',
+      current: 50,
+      total: 50,
+      message: 'Loaded all 50 Gig Rigs from your Zoom MS-50G!',
     });
     return {
       ok: true,
       rigs,
-      userMessage: 'Loaded all 12 Gig Rigs (including any Custom Pedals) from your Zoom MS-50G!',
+      userMessage: `Loaded all 50 Gig Rigs (including any Custom Pedals) from your Zoom MS-50G!${note}`,
     };
   }
 
@@ -1081,7 +1133,8 @@ export class WebMidiService {
     rigs: GigRig[],
     onProgress: (p: SyncProgress) => void,
     delayMs: number = 25,
-    timeoutMs: number = 600
+    timeoutMs: number = 600,
+    only?: number[]
   ): Promise<{ ok: boolean; mismatches: string[]; userMessage: string; inconclusive?: boolean }> {
     if (!this.zoomOut || !this.zoomIn) {
       return { ok: false, mismatches: [], userMessage: 'MS-50G not connected — cannot verify.' };
@@ -1089,8 +1142,10 @@ export class WebMidiService {
     // The MS-50G needs a moment to load a patch after a Program Change; a read that is too early returns the previous patch.
     // So: read everything with a generous settle time, then re-read only the patches that differ, much more slowly.
     const settle = delayMs > 0 ? Math.max(delayMs, 150) : 0;
+    const idxAll = only ?? Array.from({ length: rigs.length }, (_, i) => i);
     const res = await this.readRaw48(onProgress, delayMs, Math.max(timeoutMs, settle > 0 ? 1500 : timeoutMs), 'Verifying', {
       settleMs: settle,
+      indices: idxAll,
     });
     if (!res.ok) {
       return {
@@ -1100,7 +1155,30 @@ export class WebMidiService {
       };
     }
     let raw48 = res.raw48;
-    let detail = compareRigsToRaw48Detailed(rigs, raw48);
+    let tableEntries: { blobs: (Uint8Array | null)[] | null }[] | null = null;
+    if (this.zoomIn) {
+      const tbl = await this.readSceneTable(rigs.length, onProgress, delayMs, only);
+      if (!tbl.ok) return { ok: false, mismatches: [], userMessage: `Could not read back the scene table to verify (${tbl.error}).` };
+      tableEntries = tbl.entries;
+    }
+    const wantTable = compileSceneTable(rigs);
+    const compare = (): { messages: string[]; patches: Set<number> } => {
+      const d = compareRigsToPedal(rigs, raw48, tableEntries ? tableEntries.map((e) => ({ blobs: e.blobs ?? [] })) : null);
+      if (tableEntries) {
+        tableEntries.forEach((e, r) => {
+          (['B', 'C', 'D'] as const).forEach((sc, k) => {
+            const tag = `Rig ${String(r + 1).padStart(2, '0')} Scene ${sc}`;
+            const got = e.blobs?.[k];
+            if (got && !d.messages.some((m) => m.startsWith(tag)) && got.some((v, i) => v !== wantTable.blobs[r][k][i])) {
+              d.messages.push(`${tag}: the scene table holds different settings than Scene Studio`);
+              d.patches.add(r);
+            }
+          });
+        });
+      }
+      return d;
+    };
+    let detail = compare();
     if (detail.messages.length > 0 && settle > 0) {
       const again = await this.readRaw48(onProgress, delayMs, 2500, 'Re-checking', {
         settleMs: 600,
@@ -1109,37 +1187,169 @@ export class WebMidiService {
       });
       if (again.ok) {
         raw48 = raw48.map((r, i) => again.raw48[i] ?? r);
-        detail = compareRigsToRaw48Detailed(rigs, raw48);
+        detail = compare();
       }
     }
     const mismatches = detail.messages;
     if (mismatches.length === 0) {
-      return { ok: true, mismatches, userMessage: 'Verified: all 48 scene patches on the MS-50G match Scene Studio.' };
+      return { ok: true, mismatches, userMessage: 'Verified: all rigs (scene A patches and the scene table) on the MS-50G match Scene Studio.' };
     }
     // If (nearly) every read returns the very same patch, the MS-50G is not switching patches for us: the read-back
     // says nothing about what was saved, so it must not be reported as a failed write.
-    const names = raw48.map((r) => (r ? unpackRawPatch128(r).name : ''));
-    const counts = new Map<string, number>();
-    for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
-    const [topName, topCount] = [...counts.entries()].sort((x, y) => y[1] - x[1])[0] ?? ['', 0];
-    if (topCount >= 24) {
+    const { count: topCount, raw: topRaw } = longestSameRun(raw48);
+    const topName = topRaw ? unpackRawPatch128(topRaw).name : '';
+    const checked = idxAll.length;
+    if (checked >= 3 && topCount >= Math.min(checked, Math.max(10, Math.floor(checked / 2)))) {
       return {
         ok: false,
         inconclusive: true,
         mismatches,
-        userMessage: `Read-back inconclusive: the MS-50G answered ${topCount} of 48 patch requests with the same patch ("${topName}") instead of switching patches, so the saved patches could not be checked. The MS-50G did confirm saving each patch.`,
+        userMessage: `Read-back inconclusive: the MS-50G answered ${topCount} of ${checked} patch requests with the same patch ("${topName}") instead of switching patches, so the saved patches could not be checked. The MS-50G did confirm saving each patch.`,
       };
     }
     const held = [...detail.patches]
       .sort((x, y) => x - y)
       .slice(0, 3)
+      .filter((i) => raw48[i])
       .map((i) => `${this.patchLabel(i)} holds "${unpackRawPatch128(raw48[i]).name}"`)
       .join('; ');
     return {
       ok: false,
       mismatches,
-      userMessage: `MS-50G read-back found ${mismatches.length} difference(s) in ${detail.patches.size} of 48 patches, even after a slower second read: ${mismatches.slice(0, 4).join(' · ')}${mismatches.length > 4 ? ' …' : ''}. [${held}]`,
+      userMessage: `MS-50G read-back found ${mismatches.length} difference(s) in ${detail.patches.size} of ${rigs.length} rigs, even after a slower second read: ${mismatches.slice(0, 4).join(' · ')}${mismatches.length > 4 ? ' …' : ''}. [${held}]`,
     };
+  }
+
+  /** Sends one scene-table command and waits for the reply with the same nonce (retrying a couple of times). */
+  private async scnRequest(build: (nonce: number) => Uint8Array, timeoutMs: number, tries = 3): Promise<ScnReply | null> {
+    for (let t = 0; t < tries; t++) {
+      const nonce = ++this.scnNonce & 0x7f;
+      const reply = new Promise<ScnReply | null>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.pendingScn?.nonce === nonce) {
+            this.pendingScn = null;
+            resolve(null);
+          }
+        }, timeoutMs);
+        this.pendingScn = {
+          nonce,
+          resolve: (r) => {
+            clearTimeout(timer);
+            resolve(r);
+          },
+        };
+      });
+      this.zoomOut!.send(build(nonce));
+      const r = await reply;
+      if (r) return r;
+    }
+    return null;
+  }
+
+  /**
+   * Writes scenes B-D and the expression routing of every rig into the pedal's native scene table (firmware N2+).
+   * Without a MIDI input port nothing can be acknowledged, so the messages are only sent.
+   */
+  private async writeSceneTable(
+    rigs: GigRig[],
+    onProgress: (p: SyncProgress) => void,
+    delayMs: number,
+    stepBase: number,
+    totalSteps: number,
+    only?: number[]
+  ): Promise<{ ok: boolean; message: string; written: number[] }> {
+    const table = compileSceneTable(rigs);
+    let targets = only ? [...only] : rigs.map((_, i) => i);
+    const out = this.zoomOut!;
+    const timeout = delayMs > 0 ? 1500 : 40;
+    const listening = Boolean(this.zoomIn);
+    const say = (i: number, msg: string) => onProgress({ phase: 'ms50g', current: stepBase + i, total: totalSteps, message: msg });
+    const ask = async (build: (n: number) => Uint8Array, what: string, statusAt: number): Promise<string | null> => {
+      if (!listening) {
+        out.send(build(0));
+        await sleep(delayMs);
+        return null;
+      }
+      const r = await this.scnRequest(build, timeout);
+      if (!r) return `The MS-50G did not answer the scene-table command (${what}).`;
+      if (r.data[statusAt] !== 0) return `The MS-50G refused the scene-table command (${what}, status ${r.data[statusAt]}).`;
+      return null;
+    };
+
+    if (listening) {
+      const hello = await this.scnRequest(scnHello, timeout);
+      const info = hello ? parseHello(hello) : null;
+      if (!info) {
+        return {
+          ok: false,
+          written: [],
+          message:
+            'The MS-50G does not answer the scene-table commands. Install the MIDISTOMP scene firmware (N3 or newer) first, then power-cycle the pedal and sync again.',
+        };
+      }
+      if (!info.tableOk) {
+        const err = await ask((n) => scnFinish(n, 0, SCN_CLEAR | SCN_NO_SAVE), 'create table', 2);
+        if (err) return { ok: false, message: err, written: [] };
+        // A fresh table is empty: every rig has to be written.
+        targets = rigs.map((_, i) => i);
+      } else {
+        // A rig whose table entry is missing on the pedal must be written whatever the change check says.
+        const have = new Set(targets);
+        rigs.forEach((_, i) => {
+          if (!info.valid[i] && !have.has(i)) targets.push(i);
+        });
+        targets.sort((a, b) => a - b);
+      }
+    }
+
+    for (const [n0, r] of targets.entries()) {
+      const rig = `Rig ${String(r + 1).padStart(2, '0')}`;
+      say(n0, `Writing ${rig} scenes B–D to the MS-50G...`);
+      for (let s = 0; s < 3; s++) {
+        const err = await ask((n) => scnPut(n, r, s, table.blobs[r][s]), `${rig} scene ${'BCD'[s]}`, 2);
+        if (err) return { ok: false, message: err, written: [] };
+      }
+      let err = await ask((n) => scnMeta(n, r, table.meta[r]), `${rig} expression`, 1);
+      if (err) return { ok: false, message: err, written: [] };
+      err = await ask((n) => scnFinish(n, r, 1 | SCN_NO_SAVE), `${rig} finish`, 2);
+      if (err) return { ok: false, message: err, written: [] };
+    }
+    // One flash save for the whole table.
+    const err = await ask((n) => scnFinish(n, SCN_SAVE_ONLY, 0), 'save', 2);
+    if (err) return { ok: false, message: err, written: [] };
+    return { ok: true, message: '', written: targets };
+  }
+
+  /** Reads scenes B-D and the expression routing of every rig back out of the pedal's scene table. */
+  private async readSceneTable(
+    count: number,
+    onProgress: (p: SyncProgress) => void,
+    delayMs: number,
+    only?: number[]
+  ): Promise<{ ok: true; entries: { blobs: (Uint8Array | null)[] | null; meta: Uint8Array | null }[] } | { ok: false; error: string }> {
+    const timeout = delayMs > 0 ? 1500 : 40;
+    const hello = await this.scnRequest(scnHello, timeout);
+    const info = hello ? parseHello(hello) : null;
+    if (!info) return { ok: false, error: 'The MS-50G does not answer the scene-table commands (is the scene firmware N3 or newer installed?).' };
+    const entries: { blobs: (Uint8Array | null)[] | null; meta: Uint8Array | null }[] = [];
+    const onlySet = only ? new Set(only) : null;
+    for (let r = 0; r < count; r++) {
+      if (!info.tableOk || !info.valid[r] || (onlySet && !onlySet.has(r))) {
+        entries.push({ blobs: null, meta: null });
+        continue;
+      }
+      onProgress({ phase: 'backup', current: r + 1, total: count, message: `Reading Rig ${String(r + 1).padStart(2, '0')} scenes from the MS-50G...` });
+      const blobs: (Uint8Array | null)[] = [];
+      for (let s = 0; s < 3; s++) {
+        const g = await this.scnRequest((n) => scnGet(n, r, s), timeout);
+        if (!g || g.cmd !== 0x65 || g.data.length < 76) return { ok: false, error: `No answer reading Rig ${r + 1} scene ${'BCD'[s]} from the scene table.` };
+        blobs.push(unpack7(g.data.slice(2), 64));
+      }
+      const m = await this.scnRequest((n) => scnGetMeta(n, r), timeout);
+      if (!m || m.cmd !== 0x66) return { ok: false, error: `No answer reading Rig ${r + 1} expression settings from the scene table.` };
+      entries.push({ blobs, meta: m.data.slice(1, 9) });
+    }
+    return { ok: true, entries };
   }
 
   private waitForZoomAck(timeoutMs: number): Promise<boolean> {
@@ -1254,7 +1464,7 @@ export class WebMidiService {
     return { ok: true, userMessage: note, failed };
   }
 
-  /** Re-programs only the Chocolate Plus (no 48-patch MS-50G sync). */
+  /** Re-programs only the Chocolate Plus (no MS-50G sync). */
   public async configureChocolateOnly(
     onProgress: (p: SyncProgress) => void,
     delayMs: number = 80
@@ -1274,14 +1484,15 @@ export class WebMidiService {
   }
 
   /**
-   * Writes all 48 managed patches (12 Gig Rigs + 36 Shadow Snapshots) to the Zoom MS-50G
+   * Writes every Gig Rig to the Zoom MS-50G (scene A as the patch, scenes B-D into its native scene table)
    * and pushes the complete Single-Bank + Short/Long + Salfini VP-1 Expression config to Chocolate Plus.
    */
   public async syncAllToHardware(
     rigs: GigRig[],
     onProgress: (p: SyncProgress) => void,
-    delayMs: number = 80
-  ): Promise<{ ok: boolean; userMessage: string }> {
+    delayMs: number = 80,
+    opts: { only?: number[] | null; skipChocolate?: boolean } = {}
+  ): Promise<{ ok: boolean; userMessage: string; sent?: number[] }> {
     if (!this.zoomOut && !this.chocolateOut) {
       return {
         ok: false,
@@ -1290,10 +1501,17 @@ export class WebMidiService {
       };
     }
 
-    const patches48 = compileRigsTo48Patches(rigs);
+    const patches48 = compileScenePatchesA(rigs);
     const chocoPackets = buildChocolateLiveConfigPackets();
-    const totalSteps =
-      (this.zoomOut ? patches48.length : 0) + (this.chocolateOut ? chocoPackets.length : 0);
+    // Only the rigs that changed since the last sync are sent (all of them when `only` is not given).
+    const targets = opts.only ? [...new Set(opts.only)].filter((i) => i >= 0 && i < rigs.length).sort((a, b) => a - b) : patches48.map((_, i) => i);
+    const sendChocolate = Boolean(this.chocolateOut) && !opts.skipChocolate;
+    const totalSteps = (this.zoomOut ? targets.length * 2 : 0) + (sendChocolate ? chocoPackets.length : 0);
+    let sentRigs: number[] = this.zoomOut ? [...targets] : [];
+    if (this.zoomOut && targets.length === 0 && !sendChocolate) {
+      onProgress({ phase: 'done', current: 1, total: 1, message: 'Nothing to sync: every rig is already up to date on the pedal.' });
+      return { ok: true, sent: [], userMessage: 'Nothing to sync: every rig is already up to date on the pedal. (Use Full sync to resend everything.)' };
+    }
     let step = 0;
 
     if (this.zoomOut) {
@@ -1308,11 +1526,9 @@ export class WebMidiService {
         this.zoomOut.send(new Uint8Array([0xf0, 0x52, 0x00, this.zoomModelId, 0x50, 0xf7]));
         await sleep(delayMs);
 
-        for (let idx = 0; idx < patches48.length; idx++) {
+        for (const idx of targets) {
           currentIdx = idx;
-          const rigNum = idx < 12 ? idx + 1 : Math.floor((idx - 12) / 3) + 1;
-          const sceneName = idx < 12 ? 'Scene A' : `Scene ${['B', 'C', 'D'][(idx - 12) % 3]}`;
-          const rigDisplay = `Rig ${String(rigNum).padStart(2, '0')} (${sceneName})`;
+          const rigDisplay = `Rig ${String(idx + 1).padStart(2, '0')} (Scene A)`;
           onProgress({
             phase: 'ms50g',
             current: step + 1,
@@ -1320,23 +1536,28 @@ export class WebMidiService {
             message: `Syncing ${rigDisplay} to Zoom MS-50G...`,
           });
 
-          this.zoomOut.send([0xc0, idx]);
-          await sleep(delayMs);
-          this.zoomOut.send(buildPatchWriteSysex(this.zoomModelId, idx, patches48[idx]));
-          await sleep(writeWaitMs);
-
-          const ackPromise = waitForStoreAck ? this.waitForZoomAck(ackTimeoutMs) : Promise.resolve(true);
-          this.zoomOut.send(buildPatchStoreSysex(this.zoomModelId, idx));
-          const acked = await ackPromise;
+          // Fast path: the pedal confirms every store itself, so the fixed waits can be short. If a store is not
+          // confirmed, the same rig is sent again with the original, slower pacing before giving up on it.
+          const sendOne = async (fast: boolean): Promise<boolean> => {
+            this.zoomOut!.send([0xc0, idx]);
+            await sleep(fast && waitForStoreAck ? Math.min(delayMs, 50) : delayMs);
+            this.zoomOut!.send(buildPatchWriteSysex(this.zoomModelId, idx, patches48[idx]));
+            await sleep(fast && waitForStoreAck ? Math.min(writeWaitMs, 120) : writeWaitMs);
+            const ackPromise = waitForStoreAck ? this.waitForZoomAck(ackTimeoutMs) : Promise.resolve(true);
+            this.zoomOut!.send(buildPatchStoreSysex(this.zoomModelId, idx));
+            return ackPromise;
+          };
+          let acked = await sendOne(true);
+          if (!acked && idx !== targets[0]) acked = await sendOne(false);
           if (acked) {
             ackedCount++;
-          } else if (idx === 0) {
+          } else if (idx === targets[0]) {
             try {
               this.zoomOut.send(new Uint8Array([0xf0, 0x52, 0x00, this.zoomModelId, 0x51, 0xf7]));
             } catch {
               // ignore exit-editor error
             }
-            const msg = `Zoom MS-50G did not confirm saving Rig 01 (0/48 store ACKs) [model=0x${this.zoomModelId.toString(16)}, rx=${this.zoomRxCount}, last=${this.lastZoomRxSummary}]. Power-cycle USB, click Scan USB, and try Sync All again.`;
+            const msg = `Zoom MS-50G did not confirm saving Rig ${String(idx + 1).padStart(2, '0')} (0/${targets.length} store ACKs) [model=0x${this.zoomModelId.toString(16)}, rx=${this.zoomRxCount}, last=${this.lastZoomRxSummary}]. Power-cycle USB, click Scan USB, and try Sync All again.`;
             onProgress({
               phase: 'error',
               current: step,
@@ -1345,7 +1566,8 @@ export class WebMidiService {
             });
             return { ok: false, userMessage: msg };
           }
-          await sleep(delayMs);
+          // The store ACK already means the pedal is done; only pace the next rig when we cannot hear ACKs.
+          if (!waitForStoreAck) await sleep(delayMs);
           step++;
         }
 
@@ -1353,8 +1575,8 @@ export class WebMidiService {
         await sleep(delayMs);
         this.zoomOut.send([0xc0, 0]);
 
-        if (waitForStoreAck && ackedCount < patches48.length) {
-          const msg = `Zoom MS-50G only confirmed ${ackedCount}/${patches48.length} patches [rx=${this.zoomRxCount}, last=${this.lastZoomRxSummary}]. Click Scan USB and try Sync All again.`;
+        if (waitForStoreAck && ackedCount < targets.length) {
+          const msg = `Zoom MS-50G only confirmed ${ackedCount}/${targets.length} patches [rx=${this.zoomRxCount}, last=${this.lastZoomRxSummary}]. Click Scan USB and try Sync All again.`;
           onProgress({
             phase: 'error',
             current: step,
@@ -1363,11 +1585,18 @@ export class WebMidiService {
           });
           return { ok: false, userMessage: msg };
         }
+
+        // Scenes B-D (and the expression routing) go into the pedal's own scene table.
+        const tbl = await this.writeSceneTable(rigs, onProgress, delayMs, step, totalSteps, targets);
+        if (!tbl.ok) {
+          onProgress({ phase: 'error', current: step, total: totalSteps, message: tbl.message });
+          return { ok: false, userMessage: `Scene A of every rig was saved, but scenes B–D were not: ${tbl.message}` };
+        }
+        step += tbl.written.length;
+        sentRigs = [...new Set([...targets, ...tbl.written])].sort((a, b) => a - b);
       } catch (err) {
-        const failedRig =
-          currentIdx < 12 ? currentIdx + 1 : Math.floor((currentIdx - 12) / 3) + 1;
-        const failedScene =
-          currentIdx < 12 ? 'Scene A' : `Scene ${['B', 'C', 'D'][(currentIdx - 12) % 3]}`;
+        const failedRig = currentIdx + 1;
+        const failedScene = 'Scene A';
         this.zoomOut = null;
         if (this.zoomIn) this.zoomIn.onmidimessage = null;
         this.zoomIn = null;
@@ -1390,8 +1619,12 @@ export class WebMidiService {
     let verifyNote = '';
     let verifyFailure = '';
     if (this.zoomOut && this.zoomIn && delayMs > 0) {
-      const verify = await this.verifyZoomAgainstRigs(rigs, (p) =>
-        onProgress({ ...p, phase: 'ms50g', current: step, total: totalSteps })
+      const verify = await this.verifyZoomAgainstRigs(
+        rigs,
+        (p) => onProgress({ ...p, phase: 'ms50g', current: step, total: totalSteps }),
+        25,
+        600,
+        sentRigs
       );
       if (verify.ok) {
         verifyNote = ' MS-50G read-back verified.';
@@ -1403,7 +1636,7 @@ export class WebMidiService {
       }
     }
 
-    if (this.chocolateOut) {
+    if (sendChocolate) {
       const choco = await this.programChocolate(chocoPackets, onProgress, delayMs, step, totalSteps);
       step += chocoPackets.length;
       if (!choco.ok) {
@@ -1416,6 +1649,7 @@ export class WebMidiService {
       return { ok: false, userMessage: verifyFailure };
     }
 
+    const allSent = sentRigs.length >= rigs.length;
     onProgress({
       phase: 'done',
       current: totalSteps,
@@ -1425,8 +1659,10 @@ export class WebMidiService {
 
     return {
       ok: true,
-      userMessage:
-        `Sync complete! Your 12 Gig Rigs, 48 Scene Snapshots, Chocolate Plus switches, and Salfini VP-1 Expression routing are ready for wireless stage play.${verifyNote}`,
+      sent: sentRigs,
+      userMessage: allSent
+        ? `Sync complete! Your ${rigs.length} Gig Rigs (scene A in the patches, scenes B–D in the pedal's scene table), Chocolate Plus switches, and Salfini VP-1 Expression routing are ready for wireless stage play.${verifyNote}`
+        : `Sync complete! Sent the ${sentRigs.length} rig${sentRigs.length === 1 ? '' : 's'} that changed (${sentRigs.map((i) => String(i + 1).padStart(2, '0')).join(', ')}); the other ${rigs.length - sentRigs.length} were already up to date.${verifyNote}`,
     };
   }
 }

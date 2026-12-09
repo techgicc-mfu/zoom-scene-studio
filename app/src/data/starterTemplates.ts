@@ -1,4 +1,5 @@
-import { GigRig, PedalChain5, PedalSlotState } from '../types/rig';
+import { getEffectDefinition } from './effectCatalog';
+import { GigRig, PedalChain5, PedalSlotState, RIG_COUNT, SCENE_IDS } from '../types/rig';
 
 function slot(enabled: boolean, fxid: number, params: number[]): PedalSlotState {
   const padded = [...params];
@@ -22,7 +23,7 @@ export interface StarterTemplate {
   createRig: (index: number) => GigRig;
 }
 
-export const STARTER_TEMPLATES: StarterTemplate[] = [
+const RAW_STARTER_TEMPLATES: StarterTemplate[] = [
   {
     id: 'classic-rock-plexi',
     title: 'Classic Rock Plexi',
@@ -406,11 +407,31 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
   },
 ];
 
-/** The four original templates: used to fill a brand-new set of 12 rigs. Newer genre templates are load-on-demand only. */
+/** Delay and reverb tails ring out only with their Tail knob ON, and every scene stores its own value, so starters set it ON everywhere. */
+function withTailsOn(rig: GigRig): GigRig {
+  for (const sc of SCENE_IDS) {
+    for (const slot of rig.scenes[sc]) {
+      const i = getEffectDefinition(slot.fxid)?.params.findIndex((p) => p.name === 'Tail') ?? -1;
+      if (i >= 0) slot.params[i] = 1;
+    }
+  }
+  return rig;
+}
+
+/** The templates as the app offers them (Tail ON). */
+export const STARTER_TEMPLATES: StarterTemplate[] = RAW_STARTER_TEMPLATES.map((t) => ({
+  ...t,
+  createRig: (index: number) => withTailsOn(t.createRig(index)),
+}));
+
+/** The templates as originally written (Tail as authored); used to check scene-table output against a pedal backup. */
+export { RAW_STARTER_TEMPLATES };
+
+/** The four original templates: used to fill a brand-new set of rigs. Newer genre templates are load-on-demand only. */
 const DEFAULT_RIG_TEMPLATES = STARTER_TEMPLATES.slice(0, 4);
 
-export function createDefault12Rigs(): GigRig[] {
-  return Array.from({ length: 12 }, (_, idx) =>
+export function createDefaultRigs(count: number = RIG_COUNT): GigRig[] {
+  return Array.from({ length: count }, (_, idx) =>
     DEFAULT_RIG_TEMPLATES[idx % DEFAULT_RIG_TEMPLATES.length].createRig(idx)
   );
 }

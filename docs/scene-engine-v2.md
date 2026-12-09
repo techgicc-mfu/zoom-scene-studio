@@ -1,5 +1,8 @@
 # Scene engine v2 (firmware)
 
+> **Superseded.** This describes the first scene engine, which kept scenes B-D in patches 13-48. The current firmware (build N8, see `firmware/n8/README-N8.md`) keeps scenes B-D in the pedal's own scene table and uses patches 01-50 for Scene A. The scene-switch logic below (trim, then knobs, then on/off, from a RAM cache) still applies.
+
+
 What a scene is: the flash record of that scene (Scene A = rig record, B/C/D = shadow records 12 + 3r + 0/1/2). The engine caches all four in DDR when the rig changes (4 flash reads, once) and, on a scene change, applies from that cache with no flash I/O:
 
 1. **TRIM** (SCENE.ZDL, slot 0)

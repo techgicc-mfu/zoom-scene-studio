@@ -48,3 +48,17 @@ describe('Real Pedalboard UX', () => {
     expect(useRigStore.getState().rigs[0].expression.targetParam).toBeLessThanOrEqual(2);
   });
 });
+
+describe('Reordering pedals', () => {
+  it('moves a pedal in all scenes and keeps the expression target on the same pedal', () => {
+    useRigStore.getState().resetToDefaults();
+    const before = useRigStore.getState().rigs[0];
+    const fx = before.scenes.A.map((p) => p.fxid);
+    useRigStore.getState().setExpression({ targetSlot: 2, targetParam: 1 });
+    useRigStore.getState().movePedal(0, 3);
+    const after = useRigStore.getState().rigs[0];
+    expect(after.scenes.A.map((p) => p.fxid)).toEqual([fx[1], fx[2], fx[3], fx[0], fx[4]]);
+    expect(after.scenes.D.map((p) => p.fxid)).toEqual(after.scenes.A.map((p) => p.fxid));
+    expect(after.expression.targetSlot).toBe(5);
+  });
+});
