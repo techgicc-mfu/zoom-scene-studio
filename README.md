@@ -32,6 +32,9 @@ Switch between **4 sounds (Scenes A, B, C, D)** on your Zoom MS-50G with one foo
 
 **On the pedal (scene firmware, shown as `SCENE STUDIO v0.9` at power-on)**
 
+<p align="center"><img src="docs/images/boot-logo-preview.png" alt="Boot screen preview" width="320"></p>
+<p align="center"><img src="docs/images/rig-screen-n8-render.png" alt="Rig screen: rig name, rig number, scene letter and five effect boxes" width="900"></p>
+
 * **Rig screen.** Shows the rig name, the rig number (01–50), the scene letter (A–D) and the five effects as boxes (filled = on, outline = off). It appears after you change rig or scene and gives way to the normal screens as soon as you start editing an effect.
 * **`*` marker.** A star next to the scene letter means the sound on the pedal is different from the saved scene.
 * **SAVE SCENE.** A menu entry that stores the current sound as the active scene (A, B, C or D) without the computer.
