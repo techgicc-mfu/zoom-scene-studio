@@ -79,9 +79,9 @@ cd ..
 ### Step 3: Build the updater (scene firmware N8)
 The current scene firmware is **N8**. It is built from the patch files in `firmware/n8` on top of the MIDISTOMP tooling by matujuice.
 
-1. Put the official `ZOOM MS-70CDR v2.10 Updater.exe` somewhere you can find it.
-2. Follow **`firmware/n8/README-N8.md`**. It lists each command, from fetching the tooling to the final `zoomms build`.
-3. The result is an updater such as `MIDISTOMP-N8.exe`.
+1. Put the official `ZOOM MS-70CDR v2.10 Updater.exe` in the main `zoom-scene-studio` folder. You also need Git and Python installed.
+2. Double-click **`firmware\n8\Build-N8.bat`**. It downloads the tooling, adds the Scene Studio files and builds the updater.
+3. The result is `dist\MIDISTOMP-N8.exe`. (The manual steps are in `firmware/n8/README-N8.md` if you prefer them.)
 
 > The older `Build-Scene-Updater.bat` and `scripts/build-firmware.ps1` make the first-generation engine (scenes B–D kept in patches 13–48). The current app needs **N3 or newer** and will tell you so if it finds the older one.
 

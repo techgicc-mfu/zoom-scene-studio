@@ -17,13 +17,20 @@ No Zoom firmware or updater is stored here; you need your own stock **ZOOM MS-70
 | `tests/` | Host tests for the rig screen, SAVE SCENE and scene table |
 | `upstream-looper-changes.patch` | Three small changes to upstream files (`asm/looper/block.S`, `patches/looper.yaml`, `tests/test_looper_patch.py`) |
 
-## Build
+## Quick build (Windows)
+
+Put Zoom's `ZOOM MS-70CDR v2.10 Updater.exe` in the project's main folder and double-click **`Build-N8.bat`**.
+It needs Git and Python 3.10+, downloads the tooling at the right commit, adds these files, builds, and writes
+`dist\MIDISTOMP-N8.exe`. The TI C compiler is **not** needed for this; it is only needed to change the C code.
+(The built updater contains Zoom's firmware, so it is ignored by git and must not be shared.)
+
+## Build by hand
 
 1. Clone the tooling and go to the commit in `UPSTREAM_COMMIT.txt`:
    `git clone https://github.com/matujuice/zoom-ms-modding` then `git checkout <commit>`.
 2. Copy the folders `asm`, `patches`, `scripts` and `tests` from here over the clone, then run
    `git apply path/to/upstream-looper-changes.patch` inside the clone.
-3. Install the tooling (`pip install -e .`) and the TI C6000 compiler (cgt 8.5.0, `cl6x`).
+3. Install the tooling (`pip install -e .`). The TI C6000 compiler (cgt 8.5.0, `cl6x`) is only needed if you change the C code.
 4. Regenerate the scene patch if you changed the C code: `python scripts/build_scene_save.py --write`.
 5. Build (replace the updater path with your own):
 
